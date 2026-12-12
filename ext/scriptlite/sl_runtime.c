@@ -1061,6 +1061,10 @@ sl_value sl_get_property(sl_vm *vm, sl_value target, sl_value key) {
                 return sl_val_undefined();
             }
 
+            sl_value existing = sl_props_get(target.u.closure->properties, key.u.str);
+            if (existing.tag != SL_TAG_UNDEFINED) {
+                return existing;
+            }
             if (zend_string_equals_literal(key.u.str, "length")) {
                 return sl_val_int((zend_long)target.u.closure->descriptor->param_count);
             }
@@ -1071,10 +1075,6 @@ sl_value sl_get_property(sl_vm *vm, sl_value target, sl_value key) {
                 return sl_val_string(zend_string_copy(name));
             }
             if (zend_string_equals_literal(key.u.str, "prototype")) {
-                sl_value existing = sl_props_get(target.u.closure->properties, key.u.str);
-                if (existing.tag != SL_TAG_UNDEFINED) {
-                    return existing;
-                }
                 sl_js_object *prototype = sl_closure_get_prototype(target.u.closure, true);
                 if (!prototype) {
                     return sl_val_undefined();
@@ -1083,7 +1083,7 @@ sl_value sl_get_property(sl_vm *vm, sl_value target, sl_value key) {
                 return sl_value_copy(result);
             }
 
-            return sl_props_get(target.u.closure->properties, key.u.str);
+            return sl_val_undefined();
         }
         case SL_TAG_INT:
         case SL_TAG_DOUBLE: {

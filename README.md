@@ -3,7 +3,7 @@
 
 # ScriptLite
 
-A sandboxed interpreter for a subset of ECMAScript, written in PHP. Embed user-provided scripts in your PHP application for data processing, configuration logic, computed fields, template expressions, workflow rules, and more — without giving scripts access to the filesystem, network, database, or any PHP internals. It covers the most useful parts of the language (variables, functions, closures, arrays, objects, regex, error handling, destructuring, etc.) while intentionally omitting modules, classes, async/await, generators, and other heavy runtime features.
+A sandboxed interpreter for a subset of ECMAScript, written in PHP. Embed user-provided scripts in your PHP application for data processing, configuration logic, computed fields, template expressions, workflow rules, and more — without giving scripts access to the filesystem, network, database, or any PHP internals. It covers the most useful parts of the language (variables, functions, closures, arrays, objects, regex, error handling, destructuring, etc.) and supports classes and host-resolved ES modules.
 
 Scripts run in a sealed environment: they can only use the ECMAScript built-ins listed below and any globals you explicitly pass in. There is no `require`, no `eval`, no `process`, no `globalThis` — just pure computation on the data you provide.
 
@@ -97,6 +97,52 @@ $result = $engine->evalTranspiled($php);
 **Object methods:** `hasOwnProperty`, `Object.keys`, `Object.values`, `Object.entries`, `Object.assign`, `Object.is`, `Object.create`, `Object.freeze`
 
 **Regex:** literals (`/pattern/flags`), `RegExp` constructor, `test()`, `exec()`, flags `g` `i` `m`
+
+## Classes and ES modules
+
+Use `ScriptLite\Engine` with a PHP callable that takes a module name and returns JavaScript source. The host can look up names in an array, a database, or another application-defined store.
+
+```php
+use ScriptLite\Engine;
+
+$sources = [
+    'IncidentUtils' => <<<'JS'
+        export class IncidentUtils {
+            calculatePriority(impact, urgency) {
+                return impact * urgency;
+            }
+        }
+        JS,
+];
+
+$engine = new Engine(moduleResolver: static function (string $name) use ($sources): string {
+    return $sources[$name] ?? throw new RuntimeException("Unknown module: $name");
+});
+
+$result = $engine->eval(<<<'JS'
+    import { IncidentUtils } from "IncidentUtils";
+    const utils = new IncidentUtils();
+    utils.calculatePriority(2, 3);
+    JS); // 6
+```
+
+You can also use `$engine->setModuleResolver($callable)` or disable resolution with `$engine->setModuleResolver(null)`. Names are opaque strings. ScriptLite does no path expansion, file loading, package lookup, or network requests. The resolver runs in PHP and should enforce the host's access rules for every name, including nested imports. A missing resolver, invalid return type, missing export, or circular dependency fails compilation. Exceptions thrown by the resolver propagate to the caller.
+
+### Supported syntax
+
+- Class declarations and expressions, constructors, instance and static methods, `extends`, `this`, `super(...args)`, `super.method()`, and `instanceof`. A derived class without a constructor forwards its arguments to the base constructor.
+- Top-level named, default, namespace, and side-effect imports. For example, `import Main, { helper as run } from "lib";`, `import * as lib from "lib";`, and `import "setup";`.
+- Exported declarations, default expressions, functions and classes, export lists with aliases, and re-exports such as `export { default as Main } from "lib";`, `export * from "lib";` and `export * as tools from "lib";`. A wildcard excludes the default export.
+
+This is a subset of ECMAScript. Methods are closures bound to their receiver and installed as own properties. Class fields, private members, accessors, dynamic `import()`, and full ES module live bindings are unsupported. Exports capture values at initialization. Use exported functions to read changing module-local variables.
+
+### Resolution and execution
+
+The shared PHP parser lowers classes and linked modules into functions, objects, and calls before compilation. Use the userland `Engine` facade for all three backends, including native execution. The standalone extension's embedded parser does not implement the new syntax.
+
+Each compilation resolves every distinct name once. Each execution initializes dependencies before their importers, once per name. Modules have separate lexical scopes and can access explicitly injected globals. The entry script still returns its last expression.
+
+For database-backed sources, `eval()` and `transpile()` resolve imports again on each call so updates are visible. To reuse one source snapshot, call `compile()` once and `run()` repeatedly. Each run starts with fresh module state.
 
 ## PHP interop
 
@@ -207,7 +253,7 @@ $result = include '/tmp/script.php';
 
 ## Caching
 
-The `Engine` instance maintains LRU caches at every stage of the pipeline. Reuse the same instance for best performance:
+The `Engine` instance maintains LRU caches at every stage of the pipeline. Scripts with imports or exports bypass source-only caches so the resolver can supply updated modules. Reuse the same instance for best performance:
 
 ```php
 $engine = new Engine();
@@ -235,7 +281,7 @@ Temp files are written to `sys_get_temp_dir()` and precompiled with `opcache_com
 
 Scripts execute in a fully sandboxed environment:
 
-- **No filesystem access** — no `require`, `import`, `fs`, or file I/O of any kind
+- **No filesystem access** — no `require`, `fs`, or file I/O. Imports resolve only through the host callable
 - **No network access** — no `fetch`, `XMLHttpRequest`, or sockets
 - **No PHP internals** — no `eval`, `exec`, `system`, or access to PHP's global scope
 - **No ambient globals** — no `process`, `globalThis`, `window`, or `document`

@@ -10,7 +10,7 @@ use ScriptLite\Ast\{
     ExpressionStmt, Expr, ForInStmt, ForOfStmt, ForStmt,
     FunctionDeclaration, FunctionExpr,
     Identifier, IfStmt, LogicalExpr, MemberAssignExpr, MemberExpr, NewExpr, NullLiteral, NumberLiteral,
-    ObjectLiteral, Program, RegexLiteral, ReturnStmt, SequenceExpr, SpreadElement, Stmt, StringLiteral, SwitchStmt,
+    ObjectLiteral, ParameterDefaults, Program, RegexLiteral, ReturnStmt, SequenceExpr, SpreadElement, Stmt, StringLiteral, SwitchStmt,
     TemplateLiteral, ThisExpr,
     ThrowStmt, TryCatchStmt, TypeofExpr, UnaryExpr, UndefinedLiteral, UpdateExpr, VarDeclarationList, VoidExpr,
     VarDeclaration, VarKind, WhileStmt
@@ -1387,7 +1387,8 @@ final class Compiler
         $extraLocals = array_keys($extraLocalsMap);
 
         // Analyze locals for register allocation
-        $child->analyzeLocals($params, $body, $restParam, $extraLocals);
+        $defaultExpressions = ParameterDefaults::expressions($defaults, $paramDestructures);
+        $child->analyzeLocals($params, $body, $restParam, $extraLocals, $defaultExpressions);
 
         // Emit default parameter assignments:
         // if (param === undefined) param = defaultExpr;
@@ -1396,13 +1397,7 @@ final class Compiler
                 continue;
             }
             $paramName = $params[$i];
-            // Load the parameter value
-            if (isset($child->regMap[$paramName])) {
-                $child->emit(OpCode::GetReg, $child->regMap[$paramName]);
-            } else {
-                $child->emit(OpCode::GetVar, $child->addName($paramName));
-            }
-            // Check if it's undefined → jump over the default assignment
+            $child->compileIdentifier(new Identifier($paramName));
             $child->emit(OpCode::Const, $child->addConstant(JsUndefined::Value));
             $child->emit(OpCode::StrictNeq);
             $jumpIfDefined = $child->emitJump(OpCode::JumpIfTrue);
@@ -1411,9 +1406,8 @@ final class Compiler
             if (isset($child->regMap[$paramName])) {
                 $child->emit(OpCode::SetReg, $child->regMap[$paramName]);
             } else {
-                $child->emit(OpCode::SetVar, $child->addName($paramName));
+                $child->emit(OpCode::SetLocal, $child->addName($paramName));
             }
-            $child->emit(OpCode::Pop); // discard the set result
             $child->patchJump($jumpIfDefined);
         }
 
@@ -1477,9 +1471,15 @@ final class Compiler
      *
      * @param string[] $params
      * @param Stmt[]   $body
+     * @param Expr[]   $defaultExpressions
      */
-    private function analyzeLocals(array $params, array $body, ?string $restParam = null, array $extraLocals = []): void
-    {
+    private function analyzeLocals(
+        array $params,
+        array $body,
+        ?string $restParam = null,
+        array $extraLocals = [],
+        array $defaultExpressions = [],
+    ): void {
         $this->regMap = [];
         $this->regCount = 0;
 
@@ -1498,6 +1498,9 @@ final class Compiler
 
         // Step 2: Collect identifiers referenced inside inner functions
         $innerRefs = [];
+        foreach ($defaultExpressions as $expr) {
+            self::walkForInnerFnRefs($expr, $innerRefs);
+        }
         self::collectInnerFunctionRefs($body, $innerRefs);
 
         // Step 3: Assign register slots to non-captured params first (preserves order)
@@ -1607,7 +1610,7 @@ final class Compiler
      * Walk the function body to find all identifiers referenced inside inner functions.
      * This is a two-level walk:
      * - At the top level, we look for FunctionExpr and FunctionDeclaration nodes
-     * - When found, we deeply collect all Identifier names from their bodies
+     * - When found, collect identifiers from parameter defaults and bodies
      *
      * @param Stmt[] $stmts
      * @param array<string, true> &$refs
@@ -1622,13 +1625,8 @@ final class Compiler
     /** @param Stmt|Expr $node */
     private static function walkForInnerFnRefs(mixed $node, array &$refs): void
     {
-        // Inner function found — deeply collect all identifiers from its body
-        if ($node instanceof FunctionDeclaration) {
-            self::deepCollectIds($node->body, $refs);
-            return;
-        }
-        if ($node instanceof FunctionExpr) {
-            self::deepCollectIds($node->body, $refs);
+        if ($node instanceof FunctionDeclaration || $node instanceof FunctionExpr) {
+            self::deepCollectFunction($node, $refs);
             return;
         }
 
@@ -1732,6 +1730,14 @@ final class Compiler
         // Literals and Identifier at the outer level — no inner functions
     }
 
+    private static function deepCollectFunction(FunctionDeclaration|FunctionExpr $fn, array &$refs): void
+    {
+        foreach (ParameterDefaults::expressions($fn->defaults, $fn->paramDestructures) as $expr) {
+            self::deepCollectExpr($expr, $refs);
+        }
+        self::deepCollectIds($fn->body, $refs);
+    }
+
     /**
      * Deeply collect ALL Identifier names from a function body (recursive).
      * Used to find all variables referenced inside an inner function.
@@ -1783,8 +1789,7 @@ final class Compiler
             }
             self::deepCollectStmt($stmt->body, $refs);
         } elseif ($stmt instanceof FunctionDeclaration) {
-            // Recurse into nested inner functions too
-            self::deepCollectIds($stmt->body, $refs);
+            self::deepCollectFunction($stmt, $refs);
         }
     }
 
@@ -1813,10 +1818,7 @@ final class Compiler
                 self::deepCollectExpr($arg, $refs);
             }
         } elseif ($expr instanceof FunctionExpr) {
-            // Recurse into nested inner functions too
-            foreach ($expr->body as $s) {
-                self::deepCollectStmt($s, $refs);
-            }
+            self::deepCollectFunction($expr, $refs);
         } elseif ($expr instanceof ArrayLiteral) {
             foreach ($expr->elements as $el) {
                 self::deepCollectExpr($el, $refs);

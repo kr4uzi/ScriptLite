@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ScriptLite\Ast;
 
-use ScriptLite\Lexer\Lexer;
 use ScriptLite\Lexer\Token;
 use ScriptLite\Lexer\TokenType;
 use Generator;
@@ -21,24 +20,19 @@ use Generator;
  */
 final class Parser
 {
+    use ModuleSyntax;
+
     private Token $current;
     /** @var Generator<int, Token> */
     private Generator $tokens;
 
     public function __construct(private readonly string $source) {}
 
-    public function parse(): Program
+    public function parse(?\Closure $resolver = null): Program
     {
-        $lexer        = new Lexer($this->source);
-        $this->tokens = $lexer->tokenize();
-        $this->current = $this->tokens->current();
-
-        $body = [];
-        while ($this->current->type !== TokenType::Eof) {
-            $body[] = $this->parseStatement();
-        }
-
-        return new Program($body);
+        $linker = new ModuleLinker($resolver);
+        [$body] = $this->parseUnit($linker);
+        return $linker->program($body);
     }
 
     // ──────────────────────── Token helpers ────────────────────────
@@ -71,8 +65,53 @@ final class Parser
 
     // ──────────────────────── Statements ────────────────────────
 
+    private bool $inMethod = false;
+    private bool $hasBase = false;
+    private bool $inConstructor = false;
+
+    private function parseClass(bool $anonymous = false, bool $expression = false): VarDeclaration
+    {
+        $this->advance();
+        $name = $anonymous && ($this->word('extends') || $this->current->type === TokenType::LeftBrace)
+            ? 'µdefault' : $this->expect(TokenType::Identifier)->value;
+        $base = $this->takeWord('extends') ? $this->parseExpression() : null;
+        $this->expect(TokenType::LeftBrace);
+        $methods = $statics = [];
+        $previous = [$this->inMethod, $this->hasBase, $this->inConstructor];
+        $this->inMethod = true;
+        $this->hasBase = $base !== null;
+        while (!$this->match(TokenType::RightBrace)) {
+            if ($this->match(TokenType::Semicolon)) {
+                continue;
+            }
+            $key = $this->expect(TokenType::Identifier)->value;
+            $static = $key === 'static' && $this->current->type !== TokenType::LeftParen;
+            if ($static) {
+                $key = $this->expect(TokenType::Identifier)->value;
+            }
+            $this->inConstructor = !$static && $key === 'constructor';
+            [$params, $rest, $defaults, $patterns] = $this->parseParamList();
+            $method = new FunctionExpr(null, $params, $this->parseBlockBody(), false, $rest, $defaults, $patterns);
+            if ($static) {
+                $statics[$key] = $method;
+            } elseif ($key === 'constructor' && isset($methods[$key])) {
+                throw new ParserException('Duplicate constructor', $this->current);
+            } else {
+                $methods[$key] = $method;
+            }
+        }
+        [$this->inMethod, $this->hasBase, $this->inConstructor] = $previous;
+        if (!$expression) {
+            $this->consumeSemicolon();
+        }
+        return new VarDeclaration(VarKind::Const, $name, ClassLowering::lower($name, $base, $methods, $statics));
+    }
+
     private function parseStatement(): Stmt
     {
+        if ($this->word('class')) {
+            return $this->parseClass();
+        }
         return match ($this->current->type) {
             TokenType::Var, TokenType::Let, TokenType::Const => $this->parseVarDeclaration(),
             TokenType::Function => $this->parseFunctionDeclaration(),
@@ -397,12 +436,16 @@ final class Parser
         return ['isArray' => $isArray, 'bindings' => $bindings, 'restName' => $restName];
     }
 
-    private function parseFunctionDeclaration(): FunctionDeclaration
+    private function parseFunctionDeclaration(bool $allowAnonymous = false): FunctionDeclaration
     {
         $this->expect(TokenType::Function);
-        $name   = $this->expect(TokenType::Identifier, 'Expected function name')->value;
+        $name = $allowAnonymous && $this->current->type === TokenType::LeftParen
+            ? 'µdefault' : $this->expect(TokenType::Identifier, 'Expected function name')->value;
         [$params, $restParam, $defaults, $paramDestructures] = $this->parseParamList();
-        $body   = $this->parseBlockBody();
+        $savedMethod = $this->inMethod;
+        $this->inMethod = false;
+        $body = $this->parseBlockBody();
+        $this->inMethod = $savedMethod;
 
         return new FunctionDeclaration($name, $params, $body, $restParam, $defaults, $paramDestructures);
     }
@@ -737,7 +780,7 @@ final class Parser
             // Member access — ., ?. and [ as infix
             if ($currentType === TokenType::Dot) {
                 $this->advance();
-                $prop = $this->expect(TokenType::Identifier, 'Expected property name after "."');
+                $prop = $this->propertyName();
                 $left = new MemberExpr($left, new Identifier($prop->value), false, optionalChain: $inOptionalChain);
                 continue;
             }
@@ -833,6 +876,23 @@ final class Parser
     {
         $token = $this->current;
 
+        if ($this->word('class')) {
+            return $this->parseClass(anonymous: true, expression: true)->initializer;
+        }
+        if ($this->word('import') || $this->word('export')) {
+            throw new ParserException('Module declarations must be top-level', $token);
+        }
+        if ($this->inMethod && $this->takeWord('super')) {
+            if (!$this->hasBase) {
+                throw new ParserException('super requires a base class', $token);
+            }
+            if ($this->current->type === TokenType::LeftParen && !$this->inConstructor) {
+                throw new ParserException('super() is only valid in a derived constructor', $token);
+            }
+            $parent = new Identifier(ClassLowering::SUPER);
+            return $this->current->type === TokenType::LeftParen
+                ? new MemberExpr($parent, new StringLiteral('constructor'), true) : $parent;
+        }
         return match ($token->type) {
             TokenType::Number => $this->parseNumber(),
             TokenType::String => $this->parseString(),
@@ -1122,14 +1182,17 @@ final class Parser
             $name = $this->advance()->value;
         }
         [$params, $restParam, $defaults, $paramDestructures] = $this->parseParamList();
-        $body   = $this->parseBlockBody();
+        $savedMethod = $this->inMethod;
+        $this->inMethod = false;
+        $body = $this->parseBlockBody();
+        $this->inMethod = $savedMethod;
         return new FunctionExpr($name, $params, $body, restParam: $restParam, defaults: $defaults, paramDestructures: $paramDestructures);
     }
 
-    private function parseThis(): ThisExpr
+    private function parseThis(): Expr
     {
         $this->advance();
-        return new ThisExpr();
+        return $this->inMethod ? new Identifier(ClassLowering::SELF) : new ThisExpr();
     }
 
     private function parseNewExpr(): NewExpr
@@ -1141,7 +1204,7 @@ final class Parser
         while ($this->current->type === TokenType::Dot || $this->current->type === TokenType::LeftBracket) {
             if ($this->current->type === TokenType::Dot) {
                 $this->advance();
-                $prop = $this->expect(TokenType::Identifier, 'Expected property name after "."');
+                $prop = $this->propertyName();
                 $callee = new MemberExpr($callee, new Identifier($prop->value), false);
             } else {
                 $this->advance();
