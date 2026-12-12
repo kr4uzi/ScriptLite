@@ -138,6 +138,34 @@ final class ClassesAndModulesTest extends TestCase
             JS, ['factor' => 2], $backend));
     }
 
+    public function testImportedClassCanFormatMagicPhpProperties(): void
+    {
+        $record = new class {
+            public function __get(string $name): object
+            {
+                if ($name !== 'priority') {
+                    throw new \OutOfBoundsException($name);
+                }
+                return new class {
+                    public function __toString(): string
+                    {
+                        return 'High';
+                    }
+                };
+            }
+        };
+        $engine = new Engine(moduleResolver: fn() => <<<'JS'
+            export default class Formatter {
+                label(record) { return `Priority: ${record.priority}`; }
+            }
+            JS);
+        $source = 'import Formatter from "format"; new Formatter().label(record);';
+        foreach ([Engine::BACKEND_VM, Engine::BACKEND_TRANSPILER] as $backend) {
+            self::assertSame('Priority: High', $engine->eval($source, ['record' => $record], $backend));
+        }
+        self::assertSame('undefined', $engine->eval('typeof record.missing', ['record' => $record], Engine::BACKEND_VM));
+    }
+
     #[DataProvider('backends')]
     public function testDiamondAndExecutionLifetime(string $backend): void
     {
@@ -175,9 +203,11 @@ final class ClassesAndModulesTest extends TestCase
             return "const local = $value; export default function() { return local; }";
         });
         $source = 'const local = 10; import read from "db://records/a.js"; local + read();';
+        $snapshot = $engine->compile($source, $backend);
         self::assertSame(13, $engine->eval($source, [], $backend));
         $value = 5;
         self::assertSame(15, $engine->eval($source, [], $backend));
+        self::assertSame(13, $engine->run($snapshot));
         $engine->setModuleResolver(null);
         $this->expectExceptionMessage('No module resolver');
         $engine->eval($source, [], $backend);

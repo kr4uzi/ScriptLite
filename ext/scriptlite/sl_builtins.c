@@ -10,7 +10,6 @@
 #include "sl_environment.h"
 #include "sl_value.h"
 #include <math.h>
-#include <time.h>
 #include <sys/time.h>
 #include <string.h>
 #include <stdlib.h>
@@ -237,8 +236,7 @@ static sl_value sl_math_trunc(sl_vm *vm, sl_value *args, int argc) {
 }
 
 static sl_value sl_math_clz32(sl_vm *vm, sl_value *args, int argc) {
-    double n = argc > 0 ? sl_to_number(args[0]) : 0.0;
-    uint32_t x = (uint32_t)(int32_t)n;
+    uint32_t x = argc > 0 ? sl_to_uint32(args[0]) : 0;
     if (x == 0) return sl_val_int(32);
     int count = 0;
     while (!(x & 0x80000000)) {
@@ -541,7 +539,7 @@ sl_native_func *sl_builtin_number_constructor(void) {
 static sl_value sl_string_from_char_code_handler(sl_vm *vm, sl_value *args, int argc) {
     smart_string buf = {0};
     for (int i = 0; i < argc; i++) {
-        zend_long code = (zend_long)sl_to_number(args[i]);
+        zend_long code = (zend_long)(sl_to_uint32(args[i]) & 0xFFFF); /* JS ToUint16 */
         /* Encode codepoint as UTF-8 */
         if (code < 0x80) {
             smart_string_appendc(&buf, (char)code);
@@ -585,6 +583,31 @@ static double sl_now_ms(void) {
     return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
 }
 
+/* Days before January 1 in the proleptic Gregorian calendar, relative to year 1. */
+static double sl_days_before_year(double year) {
+    double y = year - 1;
+    return 365 * y + floor(y / 4) - floor(y / 100) + floor(y / 400);
+}
+
+/* Normalize components in UTC without narrowing them to struct tm's int fields.
+ * Only the normalized month index needs an integer conversion. */
+static double sl_date_from_parts(const double parts[7]) {
+    static const int month_start[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    double year = parts[0];
+    if (year >= 0 && year <= 99) year += 1900;
+    year += floor(parts[1] / 12);
+    int month = (int)fmod(parts[1], 12);
+    if (month < 0) month += 12;
+
+    double days = sl_days_before_year(year) - sl_days_before_year(1970)
+        + month_start[month] + (parts[2] - 1);
+    if (month >= 2 && fmod(year, 4) == 0 && (fmod(year, 100) != 0 || fmod(year, 400) == 0)) {
+        days++;
+    }
+    double time = parts[3] * 3600000 + parts[4] * 60000 + parts[5] * 1000 + parts[6];
+    return days * 86400000 + time;
+}
+
 static sl_value sl_date_constructor_handler(sl_vm *vm, sl_value *args, int argc) {
     if (argc == 0) {
         /* new Date() -- current time */
@@ -621,26 +644,15 @@ static sl_value sl_date_constructor_handler(sl_vm *vm, sl_value *args, int argc)
         return sl_val_date(sl_date_new(ms));
     }
     /* new Date(year, month, day?, hours?, minutes?, seconds?, ms?) */
-    int year  = (int)sl_to_number(args[0]);
-    int month = (int)sl_to_number(args[1]) + 1; /* JS months 0-based */
-    int day   = argc > 2 ? (int)sl_to_number(args[2]) : 1;
-    int hour  = argc > 3 ? (int)sl_to_number(args[3]) : 0;
-    int min   = argc > 4 ? (int)sl_to_number(args[4]) : 0;
-    int sec   = argc > 5 ? (int)sl_to_number(args[5]) : 0;
-    int ms    = argc > 6 ? (int)sl_to_number(args[6]) : 0;
-
-    struct tm tm_val = {0};
-    tm_val.tm_year = year - 1900;
-    tm_val.tm_mon = month - 1;
-    tm_val.tm_mday = day;
-    tm_val.tm_hour = hour;
-    tm_val.tm_min = min;
-    tm_val.tm_sec = sec;
-    tm_val.tm_isdst = 0;
-
-    time_t t = timegm(&tm_val);
-    double timestamp = (double)t * 1000.0 + (double)ms;
-    return sl_val_date(sl_date_new(timestamp));
+    double parts[7] = { 0, 0, 1, 0, 0, 0, 0 };
+    for (int i = 0; i < 7 && i < argc; i++) {
+        parts[i] = trunc(sl_to_number(args[i]));
+        if (!isfinite(parts[i])) {
+            return sl_val_date(sl_date_new(NAN));
+        }
+    }
+    /* sl_date_new applies TimeClip to the final timestamp. */
+    return sl_val_date(sl_date_new(sl_date_from_parts(parts)));
 }
 
 static sl_value sl_date_now_handler(sl_vm *vm, sl_value *args, int argc) {
@@ -705,7 +717,12 @@ static void sl_value_to_json_zval(sl_value v, zval *out) {
             ZVAL_LONG(out, v.u.ival);
             break;
         case SL_TAG_DOUBLE:
-            ZVAL_DOUBLE(out, v.u.dval);
+            /* JSON has no NaN/Infinity: JSON.stringify() writes null */
+            if (isfinite(v.u.dval)) {
+                ZVAL_DOUBLE(out, v.u.dval);
+            } else {
+                ZVAL_NULL(out);
+            }
             break;
         case SL_TAG_STRING:
             ZVAL_STR_COPY(out, v.u.str);
@@ -903,7 +920,7 @@ sl_value sl_builtin_parseint(sl_vm *vm, sl_value *args, int argc) {
 
     int base = 10;
     if (argc > 1 && args[1].tag != SL_TAG_UNDEFINED) {
-        base = (int)sl_to_number(args[1]);
+        base = sl_to_int32(args[1]); /* JS: ToInt32(radix), 0 (also NaN/Infinity) means 10 */
         if (base == 0) base = 10;
         if (base < 2 || base > 36) {
             zend_string_release(str);

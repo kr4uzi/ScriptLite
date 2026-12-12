@@ -214,6 +214,8 @@ $engine->eval('
 
 Objects returned from methods are also wrapped, so chained access works. PHP closures and arrays returned from methods are converted to their ECMAScript equivalents.
 
+For records that expose fields through PHP's `__get()` or format values through `__toString()`, use the PHP VM or transpiler. These backends also wrap objects passed to imported JavaScript classes. To select the PHP VM even when the native extension is installed, pass `Engine::BACKEND_VM` as the third argument to `eval()`.
+
 ### Return value conversion
 
 | ECMAScript type | PHP type |

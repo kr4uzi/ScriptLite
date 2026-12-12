@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ScriptLite\Runtime;
 
 use ReflectionMethod;
+use ScriptLite\Transpiler\Runtime\Ops;
 
 /**
  * Wraps a real PHP object for use inside the JS engine.
@@ -38,6 +39,22 @@ final class PhpObjectProxy implements \ArrayAccess
         public readonly object $target,
     ) {}
 
+    /**
+     * Stringification proxy: when the wrapped target implements
+     * `__toString`, surface that value at the proxy level so JS-side
+     * primitive coercion (template literals, `+` concat, `Ops::toString`)
+     * unwraps to the meaningful string instead of returning
+     * `'[object Object]'`. Targets without `__toString` fall back to
+     * the proxy's class name in brackets, mirroring JS conventions.
+     */
+    public function __toString(): string
+    {
+        if (method_exists($this->target, '__toString')) {
+            return (string) $this->target;
+        }
+        return '[object ' . $this->target::class . ']';
+    }
+
     // ── VM integration ──
 
     public function get(string $key): mixed
@@ -56,6 +73,19 @@ final class PhpObjectProxy implements \ArrayAccess
 
         if (property_exists($this->target, $key)) {
             return self::wrapForVm($this->target->$key);
+        }
+
+        // Fall back to the target's `__get` magic method when present.
+        // PHP's property_exists() doesn't see __get-served properties,
+        // so without this branch any class that exposes its state
+        // exclusively through __get (e.g. an ORM record with field
+        // wrappers) is invisible to the JS sandbox.
+        if (method_exists($this->target, '__get')) {
+            try {
+                return self::wrapForVm($this->target->__get($key));
+            } catch (\Throwable) {
+                // __get throwing means "no such property" — treat as undefined.
+            }
         }
 
         return JsUndefined::Value;
@@ -162,10 +192,11 @@ final class PhpObjectProxy implements \ArrayAccess
             }
             if ($param['builtin'] !== null) {
                 $args[$i] = match ($param['builtin']) {
-                    'int'    => (int) $args[$i],
+                    // JS numbers arrive as floats; NaN/Infinity must not hit a raw cast (PHP 8.5 warns)
+                    'int'    => is_float($args[$i]) ? Ops::toInteger($args[$i]) : (int) $args[$i],
                     'float'  => (float) $args[$i],
-                    'string' => (string) $args[$i],
-                    'bool'   => (bool) $args[$i],
+                    'string' => is_float($args[$i]) ? Ops::numberToString($args[$i]) : (string) $args[$i],
+                    'bool'   => is_float($args[$i]) ? Ops::toBoolean($args[$i]) : (bool) $args[$i],
                     'array'  => (array) $args[$i],
                     default  => $args[$i],
                 };
