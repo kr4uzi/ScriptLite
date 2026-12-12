@@ -1078,6 +1078,29 @@ final class Ops
         return $e > $s ? array_slice($arr, $s, $e - $s) : [];
     }
 
+    public static function arrayReverse(array &$arr): array
+    {
+        return $arr = array_reverse($arr);
+    }
+
+    public static function arraySort(array &$arr, mixed $compare = null): array
+    {
+        if (func_num_args() === 1) {
+            usort($arr, static fn($a, $b) => strcmp(self::toString($a), self::toString($b)));
+        } else {
+            $callback = self::assertFunction($compare);
+            usort($arr, static fn($a, $b) => self::compareResult($callback($a, $b)));
+        }
+        return $arr;
+    }
+
+    public static function arraySplice(array &$arr, mixed ...$args): array
+    {
+        $start = self::toInteger($args[0] ?? 0);
+        $length = count($args) > 1 ? max(0, self::toInteger($args[1])) : null;
+        return array_splice($arr, $start, $length, array_slice($args, 2));
+    }
+
     /**
      * JS Array.prototype.fill(value, start, end) — fills in place within the current length.
      */
@@ -1095,7 +1118,7 @@ final class Ops
     }
 
     /**
-     * arrayFill() for temporaries that cannot be passed by reference.
+     * Kept for previously transpiled calls on temporary arrays.
      */
     public static function arrayFilled(array $arr, mixed $value = null, mixed $start = null, mixed $end = null): array
     {

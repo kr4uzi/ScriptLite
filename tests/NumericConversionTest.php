@@ -378,6 +378,16 @@ final class NumericConversionTest extends ScriptLiteTestCase
     {
         return [
             'let a = [[1, 2]]; let i = 0; a[i][1] = 5; a' => ['let a = [[1, 2]]; let i = 0; a[i][1] = 5; a', [[1, 5]]],
+            'computed push' => ['let a = [[1, 2]]; let i = 0; a[i].push(3); a', [[1, 2, 3]]],
+            'temporary array push' => ['[1, 2].push(4, 5)', 4],
+            'sort temporary array' => ['[10, 2, 1].sort((a, b) => a - b)', [1, 2, 10]],
+            'nested key fill' => ['let a = [[1, 2]]; let keys = [0]; let i = 0; a[keys[i]].fill(3); a', [[3, 3]]],
+            'computed splice' => ['let a = [[1, 2]]; let i = 0; a[i].splice(0, 1, 3); a', [[3, 2]]],
+            'computed pop, shift and unshift' => ['let a = [[1, 2, 3]]; let i = 0; a[i].pop(); a[i].shift(); a[i].unshift(4); a', [[4, 2]]],
+            'computed pop evaluates extra arguments' => ['let a = [[1, 2]]; let i = 0; a[i].pop(i++); [i, a]', [1, [[1]]]],
+            'sort evaluates its key once' => ['let a = [[2, 1], [4, 3]]; let i = 0; a[i++].sort(); [i, a]', [1, [[1, 2], [4, 3]]]],
+            'computed reverse' => ['let a = [[1, 2]]; let i = 0; a[i].reverse(); a', [[2, 1]]],
+            'object property chain' => ['let o = {rows: [[1, 2]]}; let i = 0; o.rows[i].push(3); o.rows', [[1, 2, 3]]],
             'let a = [{x: 1}]; let i = 0; a[i].x += 2; a[0].x' => ['let a = [{x: 1}]; let i = 0; a[i].x += 2; a[0].x', 3],
             'let a = [{x: 1}]; let i = 0; a[i].x++; a[0].x' => ['let a = [{x: 1}]; let i = 0; a[i].x++; a[0].x', 2],
             'let a = [[0/0]]; let i = 0, j = 0; a[i][j] = a[i][j] | 0; a' => ['let a = [[0/0]]; let i = 0, j = 0; a[i][j] = a[i][j] | 0; a', [[0]]],

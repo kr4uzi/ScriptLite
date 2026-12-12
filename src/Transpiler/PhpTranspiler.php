@@ -30,6 +30,18 @@ final class PhpTranspiler
     private const JS_FUNCTION = '\\ScriptLite\\Transpiler\\Runtime\\JSFunction';
     private const JS_OBJECT = '\\ScriptLite\\Transpiler\\Runtime\\JSObject';
 
+    /** These PHP implementations take their array by reference. */
+    private const ARRAY_MUTATORS = [
+        'push' => 'array_push',
+        'pop' => 'array_pop',
+        'shift' => 'array_shift',
+        'unshift' => 'array_unshift',
+        'splice' => self::OPS . '::arraySplice',
+        'fill' => self::OPS . '::arrayFill',
+        'sort' => self::OPS . '::arraySort',
+        'reverse' => self::OPS . '::arrayReverse',
+    ];
+
     private int $tmpId = 0;
 
     /** @var list<array<string, true>> scope stack: each frame is set of variable names */
@@ -513,6 +525,18 @@ final class PhpTranspiler
         } finally {
             $this->lvalueChain = $prev;
         }
+    }
+
+    /** Only a variable or an unguarded chain rooted in one can be passed by reference. */
+    private static function isWritableReceiver(Expr $e): bool
+    {
+        while ($e instanceof MemberExpr) {
+            if ($e->optional || $e->optionalChain) {
+                return false;
+            }
+            $e = $e->object;
+        }
+        return $e instanceof Identifier || $e instanceof ThisExpr;
     }
 
     private function emitExpr(Expr $e): string
@@ -1371,7 +1395,8 @@ final class PhpTranspiler
             }
 
             if ($objType === TypeHint::Object_) {
-                return "({$obj}->properties['{$name}'] ?? null)";
+                $prop = "{$obj}->properties['{$name}']";
+                return $this->lvalueChain ? $prop : "({$prop} ?? null)";
             }
 
             return "{$obj}['{$name}']";
@@ -1379,7 +1404,8 @@ final class PhpTranspiler
 
         // Computed: obj[expr]
         if ($objType === TypeHint::Object_) {
-            return "({$obj}->properties[" . $this->emitArrayKey($e->property) . "] ?? null)";
+            $prop = "{$obj}->properties[" . $this->emitArrayKey($e->property) . "]";
+            return $this->lvalueChain ? $prop : "({$prop} ?? null)";
         }
         if ($this->lvalueChain) {
             // Part of a write target: keep a plain chain PHP can assign through
@@ -1639,9 +1665,13 @@ final class PhpTranspiler
     private function emitMethodCall(MemberExpr $callee, array $args, bool $optional = false): string
     {
         $method = $callee->property->name;
-        $obj = $callee->object instanceof FunctionExpr
-            ? $this->emitFunctionExpr($callee->object, forceBox: true)
-            : $this->emitExpr($callee->object);
+        $mutator = self::ARRAY_MUTATORS[$method] ?? null;
+        $writable = !$optional && $mutator !== null && self::isWritableReceiver($callee->object);
+        $obj = match (true) {
+            $writable => $this->emitLvalueBase($callee->object),
+            $callee->object instanceof FunctionExpr => $this->emitFunctionExpr($callee->object, forceBox: true),
+            default => $this->emitExpr($callee->object),
+        };
         $emitArgs = fn() => array_map(fn(Expr $a) => $this->emitExpr($a), $args);
         $objectType = $this->inferType($callee->object);
 
@@ -1802,14 +1832,23 @@ final class PhpTranspiler
         }
 
         $a = $emitArgs();
+        if ($mutator !== null) {
+            $params = implode(', ', [$obj, ...$a]);
+            if ($a && ($method === 'pop' || $method === 'shift')) {
+                // JS evaluates extra arguments, but PHP's array_pop and array_shift reject them.
+                $ref = $writable ? '&' : '';
+                return "(static function ({$ref}\$__arr) { return {$mutator}(\$__arr); })({$params})";
+            }
+            if ($writable) {
+                return "{$mutator}({$params})";
+            }
+            // A literal or call result needs its own writable local. Evaluate the receiver and keys only once.
+            return "(static function (\$__arr, ...\$__args) { return {$mutator}(\$__arr, ...\$__args); })({$params})";
+        }
         $use = $this->makeUseClause();
 
         // ── Array methods ──
         return match ($method) {
-            'push' => "({$obj}[] = {$a[0]})",
-            'pop' => 'array_pop(' . $obj . ')',
-            'shift' => 'array_shift(' . $obj . ')',
-            'unshift' => 'array_unshift(' . $obj . ', ' . $a[0] . ')',
             'filter' => $this->emitArrayFilter($obj, $a[0], $this->callbackUsesIndex($args), $use),
             'map' => $this->emitArrayMap($obj, $a[0], $this->callbackUsesIndex($args), $use),
             'reduce' => isset($a[1])
@@ -1828,18 +1867,7 @@ final class PhpTranspiler
             'indexOf' => $this->emitIndexOf($obj, $a),
             'includes' => $this->emitIncludes($obj, $a),
             'slice' => $this->emitSlice($obj, $a),
-            'sort' => isset($a[0])
-                ? $this->emitArraySort($obj, $a[0], $use)
-                : "(function(){$use} { usort({$obj}, function(\$a, \$b) { return strcmp(" . self::OPS . "::toString(\$a), " . self::OPS . "::toString(\$b)); }); return {$obj}; })()",
-            'reverse' => 'array_reverse(' . $obj . ')',
             'flat' => $this->emitFlat($obj, $a),
-            'splice' => count($a) > 2
-                ? 'array_splice(' . $obj . ', ' . self::OPS . '::toInteger(' . $a[0] . '), max(0, ' . self::OPS . '::toInteger(' . $a[1] . ')), [' . implode(', ', array_slice($a, 2)) . '])'
-                : (count($a) === 2
-                    ? 'array_splice(' . $obj . ', ' . self::OPS . '::toInteger(' . $a[0] . '), max(0, ' . self::OPS . '::toInteger(' . $a[1] . ')))'
-                    : 'array_splice(' . $obj . ', ' . self::OPS . '::toInteger(' . ($a[0] ?? '0') . '))'),
-            // In place for assignable targets ($a, $a['k']); a filled copy for temporaries ([1, 2].fill(0))
-            'fill' => self::OPS . (preg_match('/^\$\w+(\[[^\[\]]*\])*$/', $obj) ? '::arrayFill(' : '::arrayFilled(') . $obj . ', ' . implode(', ', $a) . ')',
             'findLast' => $this->emitArrayPredicateLoop($obj, $a[0], 'findLast', $use),
             'findLastIndex' => $this->emitArrayPredicateLoop($obj, $a[0], 'findLastIndex', $use),
             'flatMap' => $this->emitArrayFlatMap($obj, $a[0], $use),
@@ -1934,13 +1962,6 @@ final class PhpTranspiler
         };
 
         return "(function(){$use} { \$__cb = " . self::OPS . "::assertFunction({$callback}); foreach ({$iterable} as \$__i => \$__v) { {$body} } return {$fallback}; })()";
-    }
-
-    private function emitArraySort(string $obj, string $callback, string $use): string
-    {
-        return "(function(){$use} { \$__cb = " . self::OPS . "::assertFunction({$callback}); "
-            . "usort({$obj}, fn(\$__a, \$__b) => " . self::OPS . "::compareResult(\$__cb(\$__a, \$__b))); "
-            . "return {$obj}; })()";
     }
 
     private function emitArrayFlatMap(string $obj, string $callback, string $use): string
