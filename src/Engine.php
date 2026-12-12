@@ -214,16 +214,8 @@ final class Engine
             return $this->transpileAndEval($source, $globals);
         }
 
-        if ($backend === self::BACKEND_NATIVE && $this->extensionEngine !== null && !self::needsFrontend($source)) {
-            $this->lastNativeVm = null;
-            $this->lastVm = null;
-            return $this->extensionEngine->eval(
-                $source,
-                $globals,
-                \ScriptLiteExt\Engine::BACKEND_NATIVE
-            );
-        }
-
+        // Both VMs reuse bytecode across globals. compileCached() bypasses the
+        // cache for module graphs so the resolver can supply updated source.
         return $this->run($this->compileCached($source, $backend), $globals);
     }
 
