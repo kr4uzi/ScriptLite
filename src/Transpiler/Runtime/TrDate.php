@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ScriptLite\Transpiler\Runtime;
 
+use ScriptLite\Runtime\JsDate;
+
 /**
  * Date object for transpiled JS → PHP code.
  *
@@ -22,19 +24,7 @@ final class TrDate implements \ArrayAccess
         } elseif (count($args) === 1) {
             $this->timestamp = is_string($args[0]) ? (int) $args[0] : self::timeClip($args[0]);
         } else {
-            // new Date(year, month, day?, hours?, minutes?, seconds?, ms?)
-            $parts = [];
-            foreach ([0, 1, 2, 3, 4, 5, 6] as $k) {
-                $n = (float) Ops::toNumber($args[$k] ?? ($k === 2 ? 1 : 0));
-                if (!is_finite($n)) {
-                    $this->timestamp = null; // any NaN/Infinity component → Invalid Date, as in JS
-                    return;
-                }
-                $parts[] = Ops::toInteger($n);
-            }
-            [$year, $month, $day, $hours, $minutes, $seconds, $ms] = $parts;
-            $ts = mktime($hours, $minutes, $seconds, $month + 1, $day, $year);
-            $this->timestamp = ($ts * 1000) + $ms;
+            $this->timestamp = self::timeClip(JsDate::timestampFromParts($args));
         }
     }
 

@@ -21,6 +21,44 @@ final class JsDate
         $this->timestamp = self::timeClip($timestamp);
     }
 
+    /**
+     * UTC timestamp for the multi-argument Date constructor, shared by both PHP backends.
+     * Normalize before TimeClip. PHP's mktime functions also reinterpret years 0 through 100.
+     *
+     * @param list<mixed> $args
+     */
+    public static function timestampFromParts(array $args): float
+    {
+        $parts = [0, 0, 1, 0, 0, 0, 0];
+        foreach (array_slice($args, 0, 7) as $i => $arg) {
+            $n = (float) Ops::toNumber($arg);
+            if (!is_finite($n)) {
+                return NAN;
+            }
+            $parts[$i] = $n < 0 ? ceil($n) : floor($n);
+        }
+        [$year, $month, $day, $hour, $minute, $second, $ms] = $parts;
+        if ($year >= 0 && $year <= 99) {
+            $year += 1900;
+        }
+        $year += floor($month / 12);
+        $month = ((int) fmod($month, 12) + 12) % 12;
+
+        $monthStart = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        $days = self::daysBeforeYear($year) - self::daysBeforeYear(1970) + $monthStart[$month] + ($day - 1);
+        if ($month >= 2 && fmod($year, 4) == 0 && (fmod($year, 100) != 0 || fmod($year, 400) == 0)) {
+            $days++;
+        }
+        $time = $hour * 3600000 + $minute * 60000 + $second * 1000 + $ms;
+        return $days * 86400000 + $time;
+    }
+
+    private static function daysBeforeYear(float $year): float
+    {
+        $y = $year - 1;
+        return 365 * $y + floor($y / 4) - floor($y / 100) + floor($y / 400);
+    }
+
     /** JS TimeClip: NaN, ±Infinity and anything beyond ±8.64e15 ms is an Invalid Date (NaN). */
     private static function timeClip(float $ms): float
     {

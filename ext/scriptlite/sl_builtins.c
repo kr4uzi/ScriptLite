@@ -10,7 +10,6 @@
 #include "sl_environment.h"
 #include "sl_value.h"
 #include <math.h>
-#include <time.h>
 #include <sys/time.h>
 #include <string.h>
 #include <stdlib.h>
@@ -584,6 +583,31 @@ static double sl_now_ms(void) {
     return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
 }
 
+/* Days before January 1 in the proleptic Gregorian calendar, relative to year 1. */
+static double sl_days_before_year(double year) {
+    double y = year - 1;
+    return 365 * y + floor(y / 4) - floor(y / 100) + floor(y / 400);
+}
+
+/* Normalize components in UTC without narrowing them to struct tm's int fields.
+ * Only the normalized month index needs an integer conversion. */
+static double sl_date_from_parts(const double parts[7]) {
+    static const int month_start[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    double year = parts[0];
+    if (year >= 0 && year <= 99) year += 1900;
+    year += floor(parts[1] / 12);
+    int month = (int)fmod(parts[1], 12);
+    if (month < 0) month += 12;
+
+    double days = sl_days_before_year(year) - sl_days_before_year(1970)
+        + month_start[month] + (parts[2] - 1);
+    if (month >= 2 && fmod(year, 4) == 0 && (fmod(year, 100) != 0 || fmod(year, 400) == 0)) {
+        days++;
+    }
+    double time = parts[3] * 3600000 + parts[4] * 60000 + parts[5] * 1000 + parts[6];
+    return days * 86400000 + time;
+}
+
 static sl_value sl_date_constructor_handler(sl_vm *vm, sl_value *args, int argc) {
     if (argc == 0) {
         /* new Date() -- current time */
@@ -622,32 +646,13 @@ static sl_value sl_date_constructor_handler(sl_vm *vm, sl_value *args, int argc)
     /* new Date(year, month, day?, hours?, minutes?, seconds?, ms?) */
     double parts[7] = { 0, 0, 1, 0, 0, 0, 0 };
     for (int i = 0; i < 7 && i < argc; i++) {
-        parts[i] = sl_to_number(args[i]);
-        /* any NaN/Infinity component is an Invalid Date (as in JS); beyond +-1e9 no date is representable */
-        if (!isfinite(parts[i]) || fabs(parts[i]) > 1e9) {
+        parts[i] = trunc(sl_to_number(args[i]));
+        if (!isfinite(parts[i])) {
             return sl_val_date(sl_date_new(NAN));
         }
     }
-    int year  = (int)parts[0];
-    int month = (int)parts[1] + 1; /* JS months 0-based */
-    int day   = (int)parts[2];
-    int hour  = (int)parts[3];
-    int min   = (int)parts[4];
-    int sec   = (int)parts[5];
-    int ms    = (int)parts[6];
-
-    struct tm tm_val = {0};
-    tm_val.tm_year = year - 1900;
-    tm_val.tm_mon = month - 1;
-    tm_val.tm_mday = day;
-    tm_val.tm_hour = hour;
-    tm_val.tm_min = min;
-    tm_val.tm_sec = sec;
-    tm_val.tm_isdst = 0;
-
-    time_t t = timegm(&tm_val);
-    double timestamp = (double)t * 1000.0 + (double)ms;
-    return sl_val_date(sl_date_new(timestamp));
+    /* sl_date_new applies TimeClip to the final timestamp. */
+    return sl_val_date(sl_date_new(sl_date_from_parts(parts)));
 }
 
 static sl_value sl_date_now_handler(sl_vm *vm, sl_value *args, int argc) {

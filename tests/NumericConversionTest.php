@@ -344,12 +344,21 @@ final class NumericConversionTest extends ScriptLiteTestCase
         $this->assertJsResult($source, $expected);
     }
 
-    /** Invalid Date. */
+    /** Component normalization and invalid dates. */
     public static function datesCases(): array
     {
         return [
             'new Date(0/0).getTime()' => ['new Date(0/0).getTime()', NAN],
             'new Date(2020, 0/0).getTime()' => ['new Date(2020, 0/0).getTime()', NAN],
+            'large milliseconds' => ['new Date(2020, 0, 1, 0, 0, 0, 1000000001).getTime()', 1578836800001],
+            'seconds beyond 32 bits' => ['new Date(1970, 0, 1, 0, 0, 4294967296).getTime()', 4294967296000],
+            'negative month and milliseconds' => ['new Date(2020, -1, 0, 0, 0, 0, -1000000001).getTime()', 1574071999999],
+            'overflow across leap day' => ['new Date(2020, 1, 29, 0, 0, 0, 1000000001).getTime()', 1583934400001],
+            'two-digit year' => ['new Date(20, 0, 1).getTime()', -1577923200000],
+            'year 100' => ['new Date(100, 0, 1).getTime()', -59011459200000],
+            'components offset before TimeClip' => ['new Date(1970, 0, 1, 0, 0, 1, -8640000000001000).getTime()', -8640000000000000],
+            'TimeClip inclusive limit' => ['new Date(1970, 0, 1, 0, 0, 0, 8640000000000000).getTime()', 8640000000000000],
+            'TimeClip after normalization' => ['new Date(1970, 0, 1, 0, 0, 0, 8640000000000001).getTime()', NAN],
             'new Date(0/0).getFullYear()' => ['new Date(0/0).getFullYear()', NAN],
             'new Date(0/0).toString()' => ['new Date(0/0).toString()', 'Invalid Date'],
             'let d = new Date(0/0); d.setTime(1000); d.getTime()' => ['let d = new Date(0/0); d.setTime(1000); d.getTime()', 1000],

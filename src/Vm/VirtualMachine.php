@@ -2234,19 +2234,7 @@ final class VirtualMachine
                 }
                 return new JsDate((float) $arg);
             }
-            // new Date(year, month, day?, hours?, minutes?, seconds?, ms?)
-            $parts = [];
-            foreach ([0, 1, 2, 3, 4, 5, 6] as $k) {
-                $n = (float) Ops::toNumber($args[$k] ?? ($k === 2 ? 1 : 0));
-                if (!is_finite($n)) {
-                    return new JsDate(NAN); // any NaN/Infinity component → Invalid Date, as in JS
-                }
-                $parts[] = Ops::toInteger($n);
-            }
-            [$y, $m, $d, $h, $i, $s, $ms] = $parts;
-            $m += 1; // JS months are 0-based
-            $ts = gmmktime($h, $i, $s, $m, $d, $y);
-            return new JsDate((float) ($ts * 1000 + $ms));
+            return new JsDate(JsDate::timestampFromParts($args));
         }, [
             'now' => new NativeFunction('Date.now', fn() => (float) (int) (microtime(true) * 1000)),
             'parse' => new NativeFunction('Date.parse', function (string $str) {
