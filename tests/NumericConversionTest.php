@@ -187,6 +187,8 @@ final class NumericConversionTest extends ScriptLiteTestCase
             '"abc".charCodeAt(Infinity)' => ['"abc".charCodeAt(Infinity)', NAN],
             '"abc".at(Infinity)' => ['"abc".at(Infinity)', NULL],
             '[1, 2].at(NaN)' => ['[1, 2].at(NaN)', 1],
+            '[1, 2].at(Infinity)' => ['[1, 2].at(Infinity)', NULL],
+            '[1, 2].at(4294967296)' => ['[1, 2].at(4294967296)', NULL],
             '[1, 2, 3].at(-Infinity)' => ['[1, 2, 3].at(-Infinity)', NULL],
             '"abcabc".indexOf("c", Infinity)' => ['"abcabc".indexOf("c", Infinity)', -1],
             '"abcabc".indexOf("c", NaN)' => ['"abcabc".indexOf("c", NaN)', 2],

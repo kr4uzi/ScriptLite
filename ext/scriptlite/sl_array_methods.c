@@ -389,10 +389,10 @@ static sl_value sl_arr_flatMap(sl_vm *vm, sl_value *args, int argc) {
 
 static sl_value sl_arr_at(sl_vm *vm, sl_value *args, int argc) {
     sl_js_array *arr = args[0].u.arr;
-    zend_long idx = argc > 1 ? sl_to_integer(args[1]) : 0;
+    int64_t idx = argc > 1 ? sl_to_integer(args[1]) : 0;
 
-    if (idx < 0) idx += (zend_long)arr->length;
-    if (idx < 0 || (uint32_t)idx >= arr->length) return sl_val_undefined();
+    if (idx < 0) idx += arr->length;
+    if (idx < 0 || idx >= arr->length) return sl_val_undefined();
 
     return sl_value_copy(arr->elements[idx]);
 }
