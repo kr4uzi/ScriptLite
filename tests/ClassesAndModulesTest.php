@@ -44,6 +44,81 @@ final class ClassesAndModulesTest extends TestCase
     }
 
     #[DataProvider('backends')]
+    public function testMethodDefaultsCaptureReceiverAndOuterBindings(string $backend): void
+    {
+        $source = <<<'JS'
+            const offset = 4;
+            class Base {
+                value() { return 8; }
+            }
+            class Item extends Base {
+                constructor() { super(); this.n = 3; }
+                read(n = this.n) { return n; }
+                options({n = this.n}) { return n; }
+                inherited(n = super.value()) { return n; }
+                adjusted(n = offset) { return n; }
+            }
+            const item = new Item();
+            [item.read(), item.read(5), item.options({}), item.inherited(), item.adjusted()];
+            JS;
+        self::assertSame([3, 5, 3, 8, 4], (new Engine())->eval($source, [], $backend));
+    }
+
+    #[DataProvider('backends')]
+    public function testDefaultsCanBeTheOnlyUseOfTheReceiver(string $backend): void
+    {
+        $source = <<<'JS'
+            class Item {
+                read(n = this.n) { return () => n; }
+                static options({values: {n = this.n}}) { return n; }
+                capture(n, get = () => n) { return get(); }
+            }
+            const item = new Item();
+            item.n = 3;
+            Item.n = 7;
+            [1, item.read()(), Item.options({values: {}}), item.capture(9)];
+            JS;
+        self::assertSame([1, 3, 7, 9], (new Engine())->eval($source, [], $backend));
+    }
+
+    #[DataProvider('backends')]
+    public function testImplicitConstructorsForwardObjectResult(string $backend): void
+    {
+        $source = <<<'JS'
+            class Base {
+                constructor(n) { return {value: n}; }
+            }
+            class Child extends Base {}
+            class Leaf extends Child {}
+            new Leaf(7).value;
+            JS;
+        self::assertSame(7, (new Engine())->eval($source, [], $backend));
+    }
+
+    #[DataProvider('backends')]
+    public function testDefaultFunctionDeclarationIsHoisted(string $backend): void
+    {
+        $engine = new Engine(moduleResolver: fn() => <<<'JS'
+            const value = f();
+            export default function f() { return 7; }
+            export { value, f as alias };
+            JS);
+        $source = 'import read, { value, alias } from "lib"; [value, read(), read === alias];';
+        self::assertSame([7, 7, true], $engine->eval($source, [], $backend));
+    }
+
+    #[DataProvider('backends')]
+    public function testDefaultFunctionExpressionKeepsItsNamePrivate(string $backend): void
+    {
+        $engine = new Engine(moduleResolver: fn() => <<<'JS'
+            export default (function inner() { return 42; });
+            export const visibility = typeof inner;
+            JS);
+        $source = 'import read, { visibility } from "lib"; [read(), visibility];';
+        self::assertSame([42, 'undefined'], $engine->eval($source, [], $backend));
+    }
+
+    #[DataProvider('backends')]
     public function testClassesAcrossModules(string $backend): void
     {
         $modules = [

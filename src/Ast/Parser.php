@@ -436,10 +436,11 @@ final class Parser
         return ['isArray' => $isArray, 'bindings' => $bindings, 'restName' => $restName];
     }
 
-    private function parseFunctionDeclaration(): FunctionDeclaration
+    private function parseFunctionDeclaration(bool $allowAnonymous = false): FunctionDeclaration
     {
         $this->expect(TokenType::Function);
-        $name   = $this->expect(TokenType::Identifier, 'Expected function name')->value;
+        $name = $allowAnonymous && $this->current->type === TokenType::LeftParen
+            ? 'µdefault' : $this->expect(TokenType::Identifier, 'Expected function name')->value;
         [$params, $restParam, $defaults, $paramDestructures] = $this->parseParamList();
         $savedMethod = $this->inMethod;
         $this->inMethod = false;

@@ -192,13 +192,12 @@ trait ModuleSyntax
         $default = $this->match(TokenType::Default);
         if ($this->word('class')) {
             $decl = $this->parseClass($default);
-        } elseif ($default) {
-            $expr = $this->parseExpression();
-            $name = $expr instanceof FunctionExpr ? $expr->name : null;
-            $decl = new VarDeclaration(VarKind::Const, $name ?? 'µdefault', $expr);
-            $this->consumeSemicolon();
         } elseif ($this->current->type === TokenType::Function) {
-            $decl = $this->parseFunctionDeclaration();
+            $decl = $this->parseFunctionDeclaration(allowAnonymous: $default);
+            $this->consumeSemicolon();
+        } elseif ($default) {
+            $decl = new VarDeclaration(VarKind::Const, 'µdefault', $this->parseExpression());
+            $this->consumeSemicolon();
         } else {
             if (!in_array($this->current->type, [TokenType::Const, TokenType::Let, TokenType::Var], true)) {
                 throw new ParserException('Expected export declaration', $this->current);

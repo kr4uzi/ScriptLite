@@ -24,7 +24,7 @@ final class ClassLowering
         $class = new Identifier($name);
         $args = new SpreadElement(new Identifier('µargs'));
         if (!isset($methods['constructor'])) {
-            $body = $base ? [new ExpressionStmt(new CallExpr(
+            $body = $base ? [new ReturnStmt(new CallExpr(
                 self::property(new Identifier(self::SUPER), 'constructor'), [$args]
             ))] : [];
             $methods['constructor'] = new FunctionExpr(null, [], $body, restParam: 'µargs');

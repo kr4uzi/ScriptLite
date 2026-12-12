@@ -10,7 +10,7 @@ use ScriptLite\Ast\{
     ExpressionStmt, Expr, ForInStmt, ForOfStmt, ForStmt,
     FunctionDeclaration, FunctionExpr,
     Identifier, IfStmt, LogicalExpr, MemberAssignExpr, MemberExpr, NewExpr, NullLiteral,
-    NumberLiteral, ObjectLiteral, Program, RegexLiteral, ReturnStmt, SequenceExpr, SpreadElement, Stmt, StringLiteral,
+    NumberLiteral, ObjectLiteral, ParameterDefaults, Program, RegexLiteral, ReturnStmt, SequenceExpr, SpreadElement, Stmt, StringLiteral,
     SwitchStmt, TemplateLiteral, ThisExpr, ThrowStmt, TryCatchStmt, TypeofExpr, UnaryExpr,
     UndefinedLiteral, UpdateExpr, VarDeclarationList, VoidExpr, VarDeclaration, VarKind, WhileStmt
 };
@@ -2111,13 +2111,7 @@ final class PhpTranspiler
         $this->blockDepth = 0;
 
         // Push new scope — include rest param and destructured names in scope
-        $allParams = $params;
-        if ($restParam !== null) {
-            $allParams[] = $restParam;
-        }
-        foreach ($paramDestructures as $pattern) {
-            self::collectBindingVarNames($pattern['bindings'], $pattern['restName'], $allParams);
-        }
+        $allParams = self::parameterNames($params, $restParam, $paramDestructures);
         $this->pushScope($allParams);
         $hoisted = $this->collectVarDecls($body);
         foreach ($hoisted as $v) {
@@ -2127,15 +2121,14 @@ final class PhpTranspiler
             $this->addVar($name);
         }
 
-        // Narrowed capture: only capture parent-scope vars actually referenced in body
+        // Defaults execute in the closure too. Keep the function's own name
+        // eligible for capture so recursive calls can resolve it.
         $parentVars = $this->getCapturedVars();
-        $localNames = array_merge($allParams, $hoisted);
-        // NOTE: Don't add $name to localNames — if the body references it
-        // for recursion, it must be detected as a free variable and captured.
-        $freeInBody = $this->collectReferencedNames($body, $localNames);
-        $captured = array_values(array_intersect($freeInBody, $parentVars));
-        // Also capture the function's own name for recursion (if referenced)
-        if ($name !== null && in_array($name, $freeInBody) && !in_array($name, $captured)) {
+        $references = [];
+        $declared = array_flip(array_merge($allParams, $hoisted));
+        $this->walkFunctionForNames($body, $defaults, $paramDestructures, $references, $declared);
+        $captured = array_values(array_intersect(array_keys($references), $parentVars));
+        if ($name !== null && isset($references[$name]) && !in_array($name, $captured)) {
             $captured[] = $name;
         }
 
@@ -2903,19 +2896,44 @@ final class PhpTranspiler
 
     // ───────────────── Free Variable Collection ─────────────────
 
-    /**
-     * Collect all Identifier names referenced in a function body,
-     * excluding names declared locally (params, var/function decls).
-     * Does NOT descend into nested function bodies.
-     */
-    private function collectReferencedNames(array $body, array $localNames): array
+    private static function parameterNames(array $params, ?string $restParam, array $patterns): array
     {
-        $referenced = [];
-        $declared = array_flip($localNames);
+        if ($restParam !== null) {
+            $params[] = $restParam;
+        }
+        foreach ($patterns as $pattern) {
+            self::collectBindingVarNames($pattern['bindings'], $pattern['restName'], $params);
+        }
+        return $params;
+    }
+
+    private function walkFunctionForNames(
+        array $body,
+        array $defaults,
+        array $patterns,
+        array &$referenced,
+        array $declared,
+    ): void {
+        foreach (ParameterDefaults::expressions($defaults, $patterns) as $expr) {
+            $this->walkExprForNames($expr, $referenced, $declared);
+        }
         foreach ($body as $stmt) {
             $this->walkStmtForNames($stmt, $referenced, $declared);
         }
-        return array_keys($referenced);
+    }
+
+    /** Propagate references through intermediate closures, excluding nested locals. */
+    private function walkNestedFunctionForNames(
+        FunctionDeclaration|FunctionExpr $fn,
+        array &$referenced,
+        array $declared,
+    ): void {
+        if ($fn->name !== null) {
+            $declared[$fn->name] = true;
+        }
+        $params = self::parameterNames($fn->params, $fn->restParam, $fn->paramDestructures);
+        $declared += array_flip(array_merge($params, $this->collectVarDecls($fn->body)));
+        $this->walkFunctionForNames($fn->body, $fn->defaults, $fn->paramDestructures, $referenced, $declared);
     }
 
     private function walkStmtForNames(Stmt $s, array &$referenced, array &$declared): void
@@ -3003,20 +3021,7 @@ final class PhpTranspiler
             }
         } elseif ($s instanceof FunctionDeclaration) {
             $declared[$s->name] = true;
-            // Descend into body to find free variables that must propagate
-            $innerDeclared = $declared;
-            foreach ($s->params as $p) {
-                $innerDeclared[$p] = true;
-            }
-            if ($s->restParam !== null) {
-                $innerDeclared[$s->restParam] = true;
-            }
-            foreach ($this->collectVarDecls($s->body) as $v) {
-                $innerDeclared[$v] = true;
-            }
-            foreach ($s->body as $st) {
-                $this->walkStmtForNames($st, $referenced, $innerDeclared);
-            }
+            $this->walkNestedFunctionForNames($s, $referenced, $declared);
         }
     }
 
@@ -3027,25 +3032,7 @@ final class PhpTranspiler
                 $referenced[$e->name] = true;
             }
         } elseif ($e instanceof FunctionExpr) {
-            // Descend into nested function bodies to find free variables
-            // that must propagate through this scope. Treat the inner
-            // function's params + var-decls as its own locals.
-            $innerDeclared = $declared;
-            foreach ($e->params as $p) {
-                $innerDeclared[$p] = true;
-            }
-            if ($e->restParam !== null) {
-                $innerDeclared[$e->restParam] = true;
-            }
-            if ($e->name !== null) {
-                $innerDeclared[$e->name] = true;
-            }
-            foreach ($this->collectVarDecls($e->body) as $v) {
-                $innerDeclared[$v] = true;
-            }
-            foreach ($e->body as $st) {
-                $this->walkStmtForNames($st, $referenced, $innerDeclared);
-            }
+            $this->walkNestedFunctionForNames($e, $referenced, $declared);
         } elseif ($e instanceof BinaryExpr || $e instanceof LogicalExpr) {
             $this->walkExprForNames($e->left, $referenced, $declared);
             $this->walkExprForNames($e->right, $referenced, $declared);

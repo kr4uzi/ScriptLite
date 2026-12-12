@@ -18,7 +18,8 @@ static void sl_compile_destructuring_pattern(sl_compiler *c,
 static void sl_compile_param_destructuring(sl_compiler *c,
     zend_string *param_name, zval *pattern);
 static void sl_analyze_locals(sl_compiler *c, HashTable *params_ht,
-    HashTable *body_ht, zval *rest_param_zv, HashTable *extra_locals);
+    HashTable *body_ht, zval *rest_param_zv, HashTable *extra_locals,
+    HashTable *defaults, HashTable *patterns);
 static void sl_collect_declarations(HashTable *stmts, HashTable *locals);
 static void sl_collect_inner_fn_refs(HashTable *stmts, HashTable *refs);
 static void sl_walk_for_inner_fn_refs(zval *node, HashTable *refs);
@@ -773,7 +774,7 @@ sl_compiled_script *sl_compiler_compile(sl_compiler *c, zval *program) {
     }
 
     /* Analyze locals for register allocation */
-    sl_analyze_locals(c, NULL, body, NULL, NULL);
+    sl_analyze_locals(c, NULL, body, NULL, NULL, NULL, NULL);
 
     /* Hoist function declarations */
     zval *stmt;
@@ -2430,7 +2431,7 @@ static void sl_compile_function_body(sl_compiler *c, zval *name_zv,
 
     /* Analyze locals for register allocation */
     sl_analyze_locals(c, params_ht, body_ht, rest_param_zv,
-        &extra_locals_ht);
+        &extra_locals_ht, defaults_ht, param_destructures_ht);
     zend_hash_destroy(&extra_locals_ht);
 
     /* Store param info */
@@ -2523,8 +2524,43 @@ static void sl_compile_function_body(sl_compiler *c, zval *name_zv,
 /* ============================================================
  * Register allocation: analyze locals
  * ============================================================ */
+typedef void (*sl_ref_visitor)(zval *expr, HashTable *refs);
+
+static void sl_visit_pattern_defaults(zval *pattern, HashTable *refs, sl_ref_visitor visit) {
+    if (Z_TYPE_P(pattern) != IS_ARRAY) return;
+    zval *bindings = zend_hash_str_find(Z_ARRVAL_P(pattern), "bindings", 8);
+    if (!bindings || Z_TYPE_P(bindings) != IS_ARRAY) return;
+
+    zval *binding;
+    ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(bindings), binding) {
+        if (Z_TYPE_P(binding) != IS_ARRAY) continue;
+        zval *def = zend_hash_str_find(Z_ARRVAL_P(binding), "default", 7);
+        if (def) visit(def, refs);
+        zval *nested = zend_hash_str_find(Z_ARRVAL_P(binding), "nested", 6);
+        if (nested) sl_visit_pattern_defaults(nested, refs, visit);
+    } ZEND_HASH_FOREACH_END();
+}
+
+/* Defaults may contain closures themselves or capture names from an outer scope. */
+static void sl_visit_parameter_defaults(HashTable *defaults, HashTable *patterns,
+    HashTable *refs, sl_ref_visitor visit)
+{
+    zval *entry;
+    if (defaults) {
+        ZEND_HASH_FOREACH_VAL(defaults, entry) {
+            visit(entry, refs);
+        } ZEND_HASH_FOREACH_END();
+    }
+    if (patterns) {
+        ZEND_HASH_FOREACH_VAL(patterns, entry) {
+            sl_visit_pattern_defaults(entry, refs, visit);
+        } ZEND_HASH_FOREACH_END();
+    }
+}
+
 static void sl_analyze_locals(sl_compiler *c, HashTable *params_ht,
-    HashTable *body_ht, zval *rest_param_zv, HashTable *extra_locals)
+    HashTable *body_ht, zval *rest_param_zv, HashTable *extra_locals,
+    HashTable *defaults, HashTable *patterns)
 {
     /* Reset */
     zend_hash_clean(c->local_vars);
@@ -2570,6 +2606,7 @@ static void sl_analyze_locals(sl_compiler *c, HashTable *params_ht,
     /* Step 2: Collect identifiers referenced inside inner functions */
     HashTable inner_refs;
     zend_hash_init(&inner_refs, 32, NULL, NULL, 0);
+    sl_visit_parameter_defaults(defaults, patterns, &inner_refs, sl_walk_for_inner_fn_refs);
     if (body_ht) {
         sl_collect_inner_fn_refs(body_ht, &inner_refs);
     }
@@ -2825,20 +2862,23 @@ static void sl_collect_inner_fn_refs(HashTable *stmts, HashTable *refs) {
     } ZEND_HASH_FOREACH_END();
 }
 
+static void sl_deep_collect_function(zval *fn, HashTable *refs) {
+    zval *patterns = sl_ast_prop_param_destructures(fn);
+    sl_visit_parameter_defaults(sl_ast_prop_array(fn, SL_G(str_defaults)),
+        patterns && Z_TYPE_P(patterns) == IS_ARRAY ? Z_ARRVAL_P(patterns) : NULL,
+        refs, sl_deep_collect_expr);
+    HashTable *body = sl_ast_prop_array(fn, SL_G(str_body));
+    if (body) sl_deep_collect_ids(body, refs);
+}
+
 static void sl_walk_for_inner_fn_refs(zval *node, HashTable *refs) {
     if (Z_TYPE_P(node) != IS_OBJECT && Z_TYPE_P(node) != IS_ARRAY) return;
 
     sl_ast_class_cache *cc = &SL_G(ast_cache);
 
     /* Inner function found -- deeply collect all identifiers */
-    if (sl_ast_is(node, cc->ce_function_decl)) {
-        HashTable *body = sl_ast_prop_array(node, SL_G(str_body));
-        if (body) sl_deep_collect_ids(body, refs);
-        return;
-    }
-    if (sl_ast_is(node, cc->ce_function_expr)) {
-        HashTable *body = sl_ast_prop_array(node, SL_G(str_body));
-        if (body) sl_deep_collect_ids(body, refs);
+    if (sl_ast_is(node, cc->ce_function_decl) || sl_ast_is(node, cc->ce_function_expr)) {
+        sl_deep_collect_function(node, refs);
         return;
     }
 
@@ -3103,9 +3143,7 @@ static void sl_deep_collect_stmt(zval *stmt, HashTable *refs) {
         if (body) sl_deep_collect_stmt(body, refs);
     }
     else if (sl_ast_is(stmt, cc->ce_function_decl)) {
-        /* Recurse into nested inner functions too */
-        HashTable *body = sl_ast_prop_array(stmt, SL_G(str_body));
-        if (body) sl_deep_collect_ids(body, refs);
+        sl_deep_collect_function(stmt, refs);
     }
 }
 
@@ -3157,15 +3195,7 @@ static void sl_deep_collect_expr(zval *expr, HashTable *refs) {
         }
     }
     else if (sl_ast_is(expr, cc->ce_function_expr)) {
-        /* Recurse into nested inner functions */
-        HashTable *body = sl_ast_prop_array(expr, SL_G(str_body));
-        if (body) {
-            zval *s;
-            ZEND_HASH_FOREACH_VAL(body, s) {
-                if (Z_TYPE_P(s) == IS_OBJECT || Z_TYPE_P(s) == IS_ARRAY)
-                    sl_deep_collect_stmt(s, refs);
-            } ZEND_HASH_FOREACH_END();
-        }
+        sl_deep_collect_function(expr, refs);
     }
     else if (sl_ast_is(expr, cc->ce_array_literal)) {
         HashTable *els = sl_ast_prop_array(expr, SL_G(str_elements));
