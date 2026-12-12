@@ -175,9 +175,11 @@ final class ClassesAndModulesTest extends TestCase
             return "const local = $value; export default function() { return local; }";
         });
         $source = 'const local = 10; import read from "db://records/a.js"; local + read();';
+        $snapshot = $engine->compile($source, $backend);
         self::assertSame(13, $engine->eval($source, [], $backend));
         $value = 5;
         self::assertSame(15, $engine->eval($source, [], $backend));
+        self::assertSame(13, $engine->run($snapshot));
         $engine->setModuleResolver(null);
         $this->expectExceptionMessage('No module resolver');
         $engine->eval($source, [], $backend);

@@ -1144,7 +1144,11 @@ sl_value sl_get_property(sl_vm *vm, sl_value target, sl_value key) {
         }
         case SL_TAG_CLOSURE: {
             if (key.tag != SL_TAG_STRING) {
-                return sl_val_undefined();
+                /* Match the property key conversion used by sl_set_property. */
+                zend_string *skey = sl_to_js_string(key);
+                sl_value result = sl_props_get(target.u.closure->properties, skey);
+                zend_string_release(skey);
+                return result;
             }
 
             sl_value existing = sl_props_get(target.u.closure->properties, key.u.str);

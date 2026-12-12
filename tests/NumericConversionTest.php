@@ -255,6 +255,10 @@ final class NumericConversionTest extends ScriptLiteTestCase
     public static function keysCases(): array
     {
         return [
+            'computed class properties' => [
+                'class A {} A[NaN] = 4; A[Infinity] = 8; [A.NaN, A[NaN], A.Infinity, A[Infinity]]',
+                [4, 4, 8, 8],
+            ],
             'let o = {}; o[NaN] = 1; Object.keys(o)' => ['let o = {}; o[NaN] = 1; Object.keys(o)', ['NaN']],
             'Object.keys({[0/0]: 1})' => ['Object.keys({[0/0]: 1})', ['NaN']],
             'let o = {}; o[Infinity] = 1; o[-Infinity] = 2; Object.keys(o)' => ['let o = {}; o[Infinity] = 1; o[-Infinity] = 2; Object.keys(o)', ['Infinity', '-Infinity']],
