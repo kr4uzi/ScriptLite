@@ -62,8 +62,28 @@ final class Engine
 
     private string $tempDir;
 
-    public function __construct(bool $useExtension = true)
+    private ?\Closure $moduleResolver;
+
+    public function setModuleResolver(?callable $resolver): void
     {
+        $this->moduleResolver = $resolver === null ? null : $resolver(...);
+    }
+
+    // Resolver results may change independently of the entry source. Bypass
+    // source-only caches for module graphs; compile/run still pins a snapshot.
+    private static function mayResolveModules(string $source): bool
+    {
+        return str_contains($source, 'import') || str_contains($source, 'export');
+    }
+
+    private static function needsFrontend(string $source): bool
+    {
+        return str_contains($source, 'class') || self::mayResolveModules($source);
+    }
+
+    public function __construct(bool $useExtension = true, ?callable $moduleResolver = null)
+    {
+        $this->setModuleResolver($moduleResolver);
         $this->tempDir = sys_get_temp_dir();
         if ($useExtension && class_exists(\ScriptLiteExt\Engine::class, false)) {
             $this->extensionEngine = new \ScriptLiteExt\Engine(true);
@@ -87,7 +107,7 @@ final class Engine
             return $this->transpile($source, $globals);
         }
 
-        if ($backend === self::BACKEND_NATIVE && $this->extensionEngine !== null) {
+        if ($backend === self::BACKEND_NATIVE && $this->extensionEngine !== null && !self::needsFrontend($source)) {
             return $this->extensionEngine->compile(
                 $source,
                 \ScriptLiteExt\Engine::BACKEND_NATIVE,
@@ -108,6 +128,9 @@ final class Engine
      */
     private function compileCached(string $source, string $backend): CompiledScript|\ScriptLiteExt\CompiledScript
     {
+        if (self::mayResolveModules($source)) {
+            return $this->compile($source, $backend);
+        }
         $key = md5($backend . "\0" . $source);
         if (isset($this->compiledCache[$key])) {
             $this->compiledCache[$key]['touch'] = ++$this->cacheSequence;
@@ -191,7 +214,7 @@ final class Engine
             return $this->transpileAndEval($source, $globals);
         }
 
-        if ($backend === self::BACKEND_NATIVE && $this->extensionEngine !== null) {
+        if ($backend === self::BACKEND_NATIVE && $this->extensionEngine !== null && !self::needsFrontend($source)) {
             $this->lastNativeVm = null;
             $this->lastVm = null;
             return $this->extensionEngine->eval(
@@ -216,6 +239,9 @@ final class Engine
     public function transpile(string $source, array $globals = []): string
     {
         $globalNames = self::extractGlobalNames($globals);
+        if (self::mayResolveModules($source)) {
+            return (new PhpTranspiler())->transpile($this->parseSourceCached($source), $globalNames);
+        }
         $cacheKeySource = $globalNames === []
             ? $source
             : $source . "\0" . implode('|', $globalNames);
@@ -363,6 +389,9 @@ final class Engine
 
     private function parseSourceCached(string $source): \ScriptLite\Ast\Program
     {
+        if (self::mayResolveModules($source)) {
+            return (new Parser($source))->parse($this->moduleResolver);
+        }
         $key = md5($source);
         if (isset($this->parseCache[$key])) {
             $this->parseCache[$key]['touch'] = ++$this->cacheSequence;

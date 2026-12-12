@@ -313,7 +313,7 @@ final class VirtualMachine
             case OpCode::InstanceOf:
                 $ctor = $stack[--$sp]; // right operand (constructor)
                 $obj = $stack[$sp - 1]; // left operand (object)
-                $stack[$sp - 1] = ($obj instanceof JsObject && $ctor instanceof JsClosure && $obj->constructor === $ctor);
+                $stack[$sp - 1] = ($ctor instanceof JsClosure && $ctor->hasInstance($obj));
                 break;
             case OpCode::DeleteProp:
                 $key = $stack[--$sp];
@@ -1242,7 +1242,7 @@ final class VirtualMachine
                 throw new VmException('RangeError: Maximum call stack size exceeded');
             }
             $desc = $callee->descriptor;
-            $newObj = new JsObject([], $callee);
+            $newObj = $callee->newInstance();
             $callEnv = $callee->capturedEnv->extend();
             $callEnv->define('this', $newObj);
             $ac = count($args);
@@ -1373,7 +1373,7 @@ final class VirtualMachine
                 throw new VmException('RangeError: Maximum call stack size exceeded');
             }
             $desc = $callee->descriptor;
-            $newObj = new JsObject([], $callee);
+            $newObj = $callee->newInstance();
             $callEnv = $callee->capturedEnv->extend();
             $callEnv->define('this', $newObj);
             $ac = count($args);
@@ -1446,7 +1446,7 @@ final class VirtualMachine
     {
         $ctor = $this->pop();
         $obj = $this->pop();
-        $this->push($obj instanceof JsObject && $ctor instanceof JsClosure && $obj->constructor === $ctor);
+        $this->push($ctor instanceof JsClosure && $ctor->hasInstance($obj));
     }
 
     private function deleteProp(): void
@@ -1599,6 +1599,8 @@ final class VirtualMachine
             $this->push($obj->get((string) $key));
         } elseif ($obj instanceof PhpObjectProxy) {
             $this->push($obj->get((string) $key));
+        } elseif ($obj instanceof JsClosure) {
+            $this->push($obj->get((string) $key));
         } elseif ($obj instanceof NativeFunction) {
             // Function-as-object: e.g. Date.now, Date.parse
             $this->push($obj->properties[(string) $key] ?? JsUndefined::Value);
@@ -1627,6 +1629,8 @@ final class VirtualMachine
             $this->push($obj->get($key));
         } elseif ($obj instanceof PhpObjectProxy) {
             $this->push($obj->get($key));
+        } elseif ($obj instanceof JsClosure) {
+            $this->push($obj->get((string) $key));
         } elseif ($obj instanceof NativeFunction) {
             $this->push($obj->properties[$key] ?? JsUndefined::Value);
         } elseif (is_string($obj)) {
@@ -1903,6 +1907,8 @@ final class VirtualMachine
             $obj->set($key, $value);
         } elseif ($obj instanceof JsObject) {
             $obj->set($key, $value);
+        } elseif ($obj instanceof JsClosure) {
+            $obj->properties[(string) $key] = $value;
         } elseif ($obj instanceof PhpObjectProxy) {
             $obj->set((string) $key, $value);
         }
@@ -1919,6 +1925,8 @@ final class VirtualMachine
             $obj->set($key, $value);
         } elseif ($obj instanceof JsObject) {
             $obj->set($key, $value);
+        } elseif ($obj instanceof JsClosure) {
+            $obj->properties[(string) $key] = $value;
         } elseif ($obj instanceof PhpObjectProxy) {
             $obj->set($key, $value);
         }

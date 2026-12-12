@@ -1653,6 +1653,15 @@ static sl_value sl_vm_run(sl_vm *vm) {
         bool result = (obj.tag == SL_TAG_OBJECT &&
                        ctor.tag == SL_TAG_CLOSURE &&
                        obj.u.obj->constructor == ctor.u.closure);
+        if (!result && obj.tag == SL_TAG_OBJECT && ctor.tag == SL_TAG_CLOSURE) {
+            sl_js_object *target = sl_closure_get_prototype(ctor.u.closure, false);
+            for (sl_js_object *p = obj.u.obj->prototype; p && target; p = p->prototype) {
+                if (p == target) {
+                    result = true;
+                    break;
+                }
+            }
+        }
         SL_DELREF(stack[sp - 1]);
         SL_DELREF(ctor);
         stack[sp - 1] = sl_val_bool(result);
